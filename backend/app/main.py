@@ -55,8 +55,8 @@ from comfy_adapter import generate_video_via_comfy
 
 class GenerationRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
-    aspect_ratio: str = "16:9"
-    resolution: str = "1024x576"
+    aspect_ratio: str = Field(default="16:9", max_length=16)
+    resolution: str = Field(default="1024x576", max_length=16)
     steps: int = Field(default=20, ge=1, le=100)
     seed: int = -1
     engine_mode: Literal["MOCK", "LIVE"] = "MOCK"
@@ -79,18 +79,18 @@ def run_ai_job_in_background(job_id: str, prompt: str, steps: int, seed: int, en
     cursor.execute("UPDATE jobs SET status = 'PROCESSING' WHERE id = ?", (job_id,))
     conn.commit()
     
-    # Trigger fail-safe online check handles
-    if engine_mode == "LIVE" and is_comfyui_online():
-        print(f"[Queue Worker] 🌐 Local ComfyUI detected online! Routing job {job_id} to Live pipeline...")
-        # Appended the resolution data value argument directly here
-        result = generate_video_via_comfy(prompt, steps, seed, job_id, resolution)
-    else:
+    try:
         if engine_mode == "LIVE":
-            print(f"[Queue Worker] ⚠️ ComfyUI is offline or unreachable on port 8188. Falling back safely to Mock Simulation!")
+            if not is_comfyui_online():
+                raise RuntimeError("Live engine unavailable")
+            result = generate_video_via_comfy(prompt, steps, seed, job_id, resolution)
         else:
-            print(f"[Queue Worker] 🤖 Routing job {job_id} to Local Mock Engine Simulator Pipeline...")
-            
-        result = generate_video_mock(prompt, job_id)
+            result = generate_video_mock(prompt, job_id)
+    except Exception:
+        result = {"status": "FAILED", "video_path": None, "error_message": "Generation failed or engine unavailable"}
+
+    # Persist the actual engine result
+
     
     cursor.execute("""
         UPDATE jobs 
@@ -114,6 +114,10 @@ def read_root():
 @app.post("/api/generate")
 def create_generation_job(request: GenerationRequest, background_tasks: BackgroundTasks):
     """Saves a new job with parameters to the local SQLite database and triggers the background task."""
+    import re
+    match = re.fullmatch(r"([1-9][0-9]{1,3})x([1-9][0-9]{1,3})", request.resolution)
+    if not match or any(int(n) > 2048 for n in match.groups()):
+        raise HTTPException(status_code=400, detail="Invalid resolution")
     job_id = str(uuid.uuid4())
     
     conn = sqlite3.connect(DB_PATH)
@@ -125,7 +129,7 @@ def create_generation_job(request: GenerationRequest, background_tasks: Backgrou
     conn.commit()
     conn.close()
     
-    background_tasks.add_task(run_ai_job_in_background, job_id, request.prompt, request.steps, request.seed, request.engine_mode, request.aspect_ratio)
+    background_tasks.add_task(run_ai_job_in_background, job_id, request.prompt, request.steps, request.seed, request.engine_mode, request.resolution)
     return {"message": "Job successfully queued", "job_id": job_id, "status": "QUEUED"}
 
 
@@ -135,7 +139,7 @@ def get_all_jobs():
     """Fetches every single generation job saved in the history database matrix with configuration info."""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
-    cursor.execute("SELECT id, prompt, status, video_path, aspect_ratio, steps, seed, engine_mode FROM jobs ORDER BY id DESC")
+    cursor.execute("SELECT id, prompt, status, video_path, aspect_ratio, steps, seed, engine_mode FROM jobs ORDER BY rowid DESC LIMIT 200")
     rows = cursor.fetchall()
     conn.close()
     
