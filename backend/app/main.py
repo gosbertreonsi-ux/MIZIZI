@@ -2,7 +2,8 @@
 from fastapi import FastAPI, BackgroundTasks, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from typing import Literal
 import uuid
 import os
 import sqlite3
@@ -18,6 +19,7 @@ app = FastAPI(title="MIZIZI Local API")
 
 # Setup local file asset tracking routes
 storage_dir = os.path.join(CURRENT_DIR, "storage")
+os.makedirs(storage_dir, exist_ok=True)
 app.mount("/static", StaticFiles(directory=storage_dir), name="static")
 
 # Define permanent local SQLite file database configurations
@@ -52,12 +54,12 @@ from mock_engine import generate_video_mock
 from comfy_adapter import generate_video_via_comfy
 
 class GenerationRequest(BaseModel):
-    prompt: str
+    prompt: str = Field(min_length=1, max_length=4000)
     aspect_ratio: str = "16:9"
     resolution: str = "1024x576"
-    steps: int = 20
+    steps: int = Field(default=20, ge=1, le=100)
     seed: int = -1
-    engine_mode: str = "MOCK"
+    engine_mode: Literal["MOCK", "LIVE"] = "MOCK"
 
 def is_comfyui_online(address="http://127.0.0.1:8188"):
     """Quickly pings your local ComfyUI app port to see if it's awake."""
@@ -117,9 +119,9 @@ def create_generation_job(request: GenerationRequest, background_tasks: Backgrou
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO jobs (id, prompt, status, aspect_ratio, steps, seed, engine_mode, video_path, error_message)
-        VALUES (?, ?, 'QUEUED', ?, ?, ?, ?, NULL, NULL)
-    """, (job_id, request.prompt, request.aspect_ratio, request.steps, request.seed, request.engine_mode))
+        INSERT INTO jobs (id, prompt, status, aspect_ratio, resolution, steps, seed, engine_mode, video_path, error_message)
+        VALUES (?, ?, 'QUEUED', ?, ?, ?, ?, ?, NULL, NULL)
+    """, (job_id, request.prompt, request.aspect_ratio, request.resolution, request.steps, request.seed, request.engine_mode))
     conn.commit()
     conn.close()
     
